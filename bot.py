@@ -265,7 +265,9 @@ task_mapping = {}
 # 背景任務，預設每 10 分鐘執行一次
 @tasks.loop(seconds= 10 * 60)
 async def stop_server_when_player_inactive():
-    is_inactive = jenkinsContent.check_player_inactive()
+    # check_player_inactive 是同步函式，裡面會 time.sleep 等 jenkins job（最久約 50 秒）
+    # 直接呼叫會卡住整個 bot，這段時間 slash command 都無法回應，所以丟到執行緒去跑
+    is_inactive = await bot.loop.run_in_executor(None, jenkinsContent.check_player_inactive)
     if is_inactive == True:
         jenkinsContent.post_job_stop()
         channel = bot.get_channel(channel_id)
