@@ -99,20 +99,25 @@ def castle_join(lines, limit=1900):
     return "\n".join(output)
 
 # 每個 /castle 指令開頭都先過這裡：檢查頻道，並先 defer（之後要打 API / redis，會超過 3 秒的回應期限）
-# 指令的回覆都是只有本人看得到，頻道裡公開出現的只有易主通知
+# 指令的回覆都是公開的，頻道裡的人都看得到（只有「用錯頻道」的提示是私人的，免得吵到別的頻道）
 async def castle_prepare(ctx: discord.ApplicationContext):
     if ctx.channel_id != channel_id:
         await ctx.respond(f"城堡指令只能在 <#{channel_id}> 使用", ephemeral=True)
         return False
-    await ctx.defer(ephemeral=True)
+    await ctx.defer()
     return True
+
+# /castle 指令的回覆都走這裡。回覆裡會帶出使用者自己打的 target / 備註，
+# 既然是公開訊息，就不允許 tag 任何人，避免有人在裡面放 @everyone
+async def castle_reply(ctx: discord.ApplicationContext, text):
+    await ctx.respond(text, allowed_mentions=discord.AllowedMentions.none())
 
 async def castle_fetch(ctx: discord.ApplicationContext):
     try:
         fetched = await castleContent.fetch_castles()
     except Exception as error:
         print(f"城堡 API 抓取失敗: {error!r}")
-        await ctx.respond("城堡 API 暫時抓不到資料，請稍後再試")
+        await castle_reply(ctx, "城堡 API 暫時抓不到資料，請稍後再試")
         return None
     return fetched['castles']
 
@@ -130,18 +135,18 @@ async def castle_watch(ctx: discord.ApplicationContext, target: str, note: str):
 
     matches = castleContent.resolve_target(castles, target)
     if len(matches) == 0:
-        await ctx.respond(f"找不到符合「{target}」的城堡，請輸入編號(0-99)或目前城主的帳號")
+        await castle_reply(ctx, f"找不到符合「{target}」的城堡，請輸入編號(0-99)或目前城主的帳號")
         return
     if len(matches) > 1:
         lines = [f"「{target}」符合 {len(matches)} 座城堡，請改用編號訂閱："]
         lines += [castle_brief(castles[index]) for index in matches]
-        await ctx.respond(castle_join(lines))
+        await castle_reply(ctx, castle_join(lines))
         return
 
     index = matches[0]
     note = (note or '').strip()[:100]
     await castleContent.add_watch(ctx.author.id, index, note)
-    await ctx.respond(f"已訂閱 {castle_brief(castles[index])}" + (f"\n備註：{note}" if note else ""))
+    await castle_reply(ctx, f"已訂閱 {castle_brief(castles[index])}" + (f"\n備註：{note}" if note else ""))
 
 
 @castle_group.command(name='unwatch')
@@ -152,9 +157,9 @@ async def castle_unwatch(ctx: discord.ApplicationContext, index: int):
         return
     removed = await castleContent.remove_watch(ctx.author.id, index)
     if removed:
-        await ctx.respond(f"已取消訂閱城堡 #{index}")
+        await castle_reply(ctx, f"已取消訂閱城堡 #{index}")
     else:
-        await ctx.respond(f"你沒有訂閱城堡 #{index}")
+        await castle_reply(ctx, f"你沒有訂閱城堡 #{index}")
 
 
 @castle_group.command(name='list')
@@ -164,7 +169,7 @@ async def castle_list(ctx: discord.ApplicationContext):
         return
     watches = await castleContent.list_watches(ctx.author.id)
     if len(watches) == 0:
-        await ctx.respond("你還沒有訂閱任何城堡，用 /castle watch 訂閱")
+        await castle_reply(ctx, "你還沒有訂閱任何城堡，用 /castle watch 訂閱")
         return
     castles = await castle_fetch(ctx)
     if castles is None:
@@ -177,7 +182,7 @@ async def castle_list(ctx: discord.ApplicationContext):
         if watch['note']:
             line += f"｜{watch['note']}"
         lines.append(line)
-    await ctx.respond(castle_join(lines))
+    await castle_reply(ctx, castle_join(lines))
 
 
 @castle_group.command(name='info')
@@ -192,12 +197,12 @@ async def castle_info(ctx: discord.ApplicationContext, target: str):
 
     matches = castleContent.resolve_target(castles, target)
     if len(matches) == 0:
-        await ctx.respond(f"找不到符合「{target}」的城堡")
+        await castle_reply(ctx, f"找不到符合「{target}」的城堡")
         return
     if len(matches) > 1:
         lines = [f"「{target}」符合 {len(matches)} 座城堡："]
         lines += [castle_brief(castles[index]) for index in matches]
-        await ctx.respond(castle_join(lines))
+        await castle_reply(ctx, castle_join(lines))
         return
 
     castle = castles[matches[0]]
@@ -210,7 +215,7 @@ async def castle_info(ctx: discord.ApplicationContext, target: str):
         f"強度 {castle['relative_strength'] * 100:.0f}%｜指揮官 {castle['commanders']}｜輿圖座標 ({castle['block_x']}, {castle['block_y']})",
         f"相鄰城堡：{'、'.join(neighbours) if neighbours else '無'}",
     ]
-    await ctx.respond(castle_join(lines))
+    await castle_reply(ctx, castle_join(lines))
 
 
 @castle_group.command(name='history')
@@ -221,11 +226,11 @@ async def castle_history(ctx: discord.ApplicationContext, index: int = None):
         return
     events = await castleContent.get_events(index=index, limit=15)
     if len(events) == 0:
-        await ctx.respond("還沒有紀錄到易主" if index is None else f"還沒有紀錄到城堡 #{index} 的易主")
+        await castle_reply(ctx, "還沒有紀錄到易主" if index is None else f"還沒有紀錄到城堡 #{index} 的易主")
         return
     lines = ["最近的易主紀錄：" if index is None else f"城堡 #{index} 最近的易主紀錄："]
     lines += [castle_event_brief(event) for event in events]
-    await ctx.respond(castle_join(lines))
+    await castle_reply(ctx, castle_join(lines))
 
 
 # 把 redis 裡還沒送出的易主通知發到頻道，送出一則才移除一則，中途失敗的下次輪巡會再送
