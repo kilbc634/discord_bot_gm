@@ -3,7 +3,10 @@ import discord
 from discord import option
 from discord.ext import tasks
 import asyncio
+import traceback
+from datetime import datetime
 from utils import jenkinsContent
+from utils import castleContent
 
 intents = discord.Intents.default()
 intents.members = True
@@ -31,6 +34,232 @@ async def ping(ctx: discord.ApplicationContext):
     await ctx.respond("pong !!")
 
 
+#############################################################################
+#
+#    PoE2 城堡易主訂閱（/castle ...）
+#    指令只能在 channel_id 這個頻道使用，易主通知也發在這裡
+#
+#############################################################################
+castle_group = bot.create_group('castle', 'PoE2 城堡易主訂閱', guild_ids=[guild_id])
+
+
+# 把 API 的時間字串(2026-12-27T10:32:11Z)轉成 discord 的時間標記，會依每個人的時區顯示
+def castle_time(iso_text, style='R'):
+    try:
+        timestamp = int(datetime.fromisoformat(iso_text.replace('Z', '+00:00')).timestamp())
+    except Exception:
+        return str(iso_text)
+    return f"<t:{timestamp}:{style}>"
+
+def castle_owner(faction, account):
+    if not account:
+        return f"{faction or '?'}（無城主）"
+    return f"{faction} `{account}`"
+
+def castle_brief(castle):
+    text = f"**#{castle['index']}** {castle_owner(castle['faction'], castle['account'])}"
+    if castle['destroyed']:
+        text += " 💥已摧毀"
+    elif castle['under_attack']:
+        text += " ⚔被攻擊中"
+    text += f"，佔領於 {castle_time(castle['captured'])}"
+    return text
+
+def castle_event_brief(event):
+    old, new = event['from'], event['to']
+    return (f"{castle_time(event['captured'])} **#{event['index']}** "
+            f"{castle_owner(old['faction'], old['account'])} → {castle_owner(new['faction'], new['account'])}")
+
+# 易主通知的內文
+def castle_event_text(event):
+    old, new = event['from'], event['to']
+    faction_changed = old['faction'] != new['faction']
+    if new.get('destroyed') or not new['account']:
+        what = "被摧毀"
+    elif old['account'] != new['account']:
+        what = "易主（陣營變更）" if faction_changed else "易主（同陣營換人）"
+    elif faction_changed:
+        what = "城主叛變，陣營變更"
+    else:
+        what = "被同一位城主重新佔領（期間可能短暫易主）"
+    return (f"🏰 **城堡 #{event['index']} {what}**\n"
+            f"{castle_owner(old['faction'], old['account'])} → {castle_owner(new['faction'], new['account'])}\n"
+            f"佔領時間：{castle_time(event['captured'], 'f')}（{castle_time(event['captured'])}）")
+
+# 把多行文字接起來，超過 discord 單則訊息長度(2000)前就截斷
+def castle_join(lines, limit=1900):
+    output = []
+    size = 0
+    for count, line in enumerate(lines):
+        if size + len(line) + 1 > limit:
+            output.append(f"…還有 {len(lines) - count} 筆未顯示")
+            break
+        output.append(line)
+        size += len(line) + 1
+    return "\n".join(output)
+
+# 每個 /castle 指令開頭都先過這裡：檢查頻道，並先 defer（之後要打 API / redis，會超過 3 秒的回應期限）
+# 指令的回覆都是只有本人看得到，頻道裡公開出現的只有易主通知
+async def castle_prepare(ctx: discord.ApplicationContext):
+    if ctx.channel_id != channel_id:
+        await ctx.respond(f"城堡指令只能在 <#{channel_id}> 使用", ephemeral=True)
+        return False
+    await ctx.defer(ephemeral=True)
+    return True
+
+async def castle_fetch(ctx: discord.ApplicationContext):
+    try:
+        fetched = await castleContent.fetch_castles()
+    except Exception as error:
+        print(f"城堡 API 抓取失敗: {error!r}")
+        await ctx.respond("城堡 API 暫時抓不到資料，請稍後再試")
+        return None
+    return fetched['castles']
+
+
+@castle_group.command(name='watch')
+@option('target', description="城堡編號(0-99)，或目前城主的帳號(例: Name#1234，只打一部分也可以)")
+@option('note', description="備註，例如旁邊藏身處的獎勵", required=False, default='', max_length=100)
+async def castle_watch(ctx: discord.ApplicationContext, target: str, note: str):
+    """訂閱一座城堡，易主時會在這個頻道通知你"""
+    if not await castle_prepare(ctx):
+        return
+    castles = await castle_fetch(ctx)
+    if castles is None:
+        return
+
+    matches = castleContent.resolve_target(castles, target)
+    if len(matches) == 0:
+        await ctx.respond(f"找不到符合「{target}」的城堡，請輸入編號(0-99)或目前城主的帳號")
+        return
+    if len(matches) > 1:
+        lines = [f"「{target}」符合 {len(matches)} 座城堡，請改用編號訂閱："]
+        lines += [castle_brief(castles[index]) for index in matches]
+        await ctx.respond(castle_join(lines))
+        return
+
+    index = matches[0]
+    note = (note or '').strip()[:100]
+    await castleContent.add_watch(ctx.author.id, index, note)
+    await ctx.respond(f"已訂閱 {castle_brief(castles[index])}" + (f"\n備註：{note}" if note else ""))
+
+
+@castle_group.command(name='unwatch')
+@option('index', description="城堡編號(0-99)，可用 /castle list 查看", min_value=0, max_value=99)
+async def castle_unwatch(ctx: discord.ApplicationContext, index: int):
+    """取消訂閱一座城堡"""
+    if not await castle_prepare(ctx):
+        return
+    removed = await castleContent.remove_watch(ctx.author.id, index)
+    if removed:
+        await ctx.respond(f"已取消訂閱城堡 #{index}")
+    else:
+        await ctx.respond(f"你沒有訂閱城堡 #{index}")
+
+
+@castle_group.command(name='list')
+async def castle_list(ctx: discord.ApplicationContext):
+    """列出你訂閱的城堡與目前的城主"""
+    if not await castle_prepare(ctx):
+        return
+    watches = await castleContent.list_watches(ctx.author.id)
+    if len(watches) == 0:
+        await ctx.respond("你還沒有訂閱任何城堡，用 /castle watch 訂閱")
+        return
+    castles = await castle_fetch(ctx)
+    if castles is None:
+        return
+
+    lines = [f"你訂閱了 {len(watches)} 座城堡："]
+    for watch in watches:
+        castle = castles.get(watch['index'])
+        line = castle_brief(castle) if castle else f"**#{watch['index']}**（目前 API 沒有這座城堡的資料）"
+        if watch['note']:
+            line += f"｜{watch['note']}"
+        lines.append(line)
+    await ctx.respond(castle_join(lines))
+
+
+@castle_group.command(name='info')
+@option('target', description="城堡編號(0-99)，或目前城主的帳號(例: Name#1234，只打一部分也可以)")
+async def castle_info(ctx: discord.ApplicationContext, target: str):
+    """查詢城堡目前的狀態"""
+    if not await castle_prepare(ctx):
+        return
+    castles = await castle_fetch(ctx)
+    if castles is None:
+        return
+
+    matches = castleContent.resolve_target(castles, target)
+    if len(matches) == 0:
+        await ctx.respond(f"找不到符合「{target}」的城堡")
+        return
+    if len(matches) > 1:
+        lines = [f"「{target}」符合 {len(matches)} 座城堡："]
+        lines += [castle_brief(castles[index]) for index in matches]
+        await ctx.respond(castle_join(lines))
+        return
+
+    castle = castles[matches[0]]
+    neighbours = []
+    for index in castle['adjacent']:
+        neighbour = castles.get(index)
+        neighbours.append(f"#{index} {neighbour['faction']}" if neighbour else f"#{index}")
+    lines = [
+        castle_brief(castle),
+        f"強度 {castle['relative_strength'] * 100:.0f}%｜指揮官 {castle['commanders']}｜輿圖座標 ({castle['block_x']}, {castle['block_y']})",
+        f"相鄰城堡：{'、'.join(neighbours) if neighbours else '無'}",
+    ]
+    await ctx.respond(castle_join(lines))
+
+
+@castle_group.command(name='history')
+@option('index', description="城堡編號(0-99)，不填就列出所有城堡最近的易主", required=False, default=None, min_value=0, max_value=99)
+async def castle_history(ctx: discord.ApplicationContext, index: int = None):
+    """最近的易主紀錄（從 bot 開始輪巡之後才有）"""
+    if not await castle_prepare(ctx):
+        return
+    events = await castleContent.get_events(index=index, limit=15)
+    if len(events) == 0:
+        await ctx.respond("還沒有紀錄到易主" if index is None else f"還沒有紀錄到城堡 #{index} 的易主")
+        return
+    lines = ["最近的易主紀錄：" if index is None else f"城堡 #{index} 最近的易主紀錄："]
+    lines += [castle_event_brief(event) for event in events]
+    await ctx.respond(castle_join(lines))
+
+
+# 把 redis 裡還沒送出的易主通知發到頻道，送出一則才移除一則，中途失敗的下次輪巡會再送
+async def send_castle_notifications():
+    channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+    while True:
+        item = await castleContent.peek_pending()
+        if item is None:
+            break
+        lines = [castle_event_text(item['event'])]
+        for watcher in item['watchers']:
+            lines.append(f"<@{watcher['user_id']}>" + (f"：{watcher['note']}" if watcher['note'] else ""))
+        # 備註是使用者自己打的，只允許 tag 到人，避免有人在備註裡放 @everyone
+        await channel.send(castle_join(lines), allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True))
+        await castleContent.pop_pending()
+
+# 背景任務，每 10 分鐘輪巡一次城堡狀態
+# tasks.loop 裡只要噴出例外，整個 loop 就會永久停止，所以兩段都各自接住
+@tasks.loop(seconds= 10 * 60)
+async def watch_castle_owner_change():
+    try:
+        events = await castleContent.poll_once()
+        if events:
+            print(f"城堡輪巡: 偵測到 {len(events)} 筆易主 {[event['index'] for event in events]}")
+    except Exception:
+        print("城堡輪巡失敗")
+        traceback.print_exc()
+    try:
+        await send_castle_notifications()
+    except Exception:
+        print("城堡通知發送失敗")
+        traceback.print_exc()
+
+
 # 存儲正在運行的背景任務
 task_mapping = {}
 # 背景任務，預設每 10 分鐘執行一次
@@ -49,6 +278,11 @@ async def on_ready():
 
     # 設定遊玩中的狀態
     await bot.change_presence(activity=discord.Game(name=GAME_SERVER_CODE))
+
+    # on_ready 在斷線重連後會再觸發一次，已經在跑就不要重複啟動
+    if not watch_castle_owner_change.is_running():
+        task_mapping['watch_castle_owner_change'] = watch_castle_owner_change.start()
+        print("Start background task: watch_castle_owner_change")
 
     await asyncio.sleep(10)
     task = stop_server_when_player_inactive.start()
