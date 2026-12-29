@@ -8,6 +8,7 @@ import traceback
 from datetime import datetime
 from utils import jenkinsContent
 from utils import castleContent
+from utils import castleWeb
 
 intents = discord.Intents.default()
 intents.members = True
@@ -264,6 +265,19 @@ async def castle_history(ctx: discord.ApplicationContext, index: int = None):
     await castle_reply(ctx, castle_join(lines))
 
 
+# 替 /castle changed 產生地圖頁面，回傳網址。做不出來（官方 API 抓不到、redis 寫不進去）就回傳 None，
+# 讓呼叫端退回純文字清單，不要因為地圖出問題就讓使用者這次什麼都看不到
+async def castle_changed_map(ctx: discord.ApplicationContext, changed, since, first_time, now):
+    try:
+        castles = (await castleContent.fetch_castles())['castles']
+        payload = castleWeb.build_payload(castles, changed, since, first_time, ctx.author.display_name, now)
+        return await castleWeb.create_page(payload)
+    except Exception:
+        print("城堡地圖頁面產生失敗，改回純文字清單")
+        traceback.print_exc()
+        return None
+
+
 @castle_group.command(name='changed')
 async def castle_changed(ctx: discord.ApplicationContext):
     """列出你上次查看之後易主過的城堡，每座只列一次（第一次使用會列出近 24 小時）"""
@@ -276,10 +290,18 @@ async def castle_changed(ctx: discord.ApplicationContext):
     changed = await castleContent.get_changed_since(since)
 
     head = f"你上次查看是 <t:{last_checked}:R>" if last_checked is not None else "這是你第一次查看，列出近 24 小時"
+    total = sum(item['count'] for item in changed)
+    map_url = None
+    if len(changed) > 0 and castleWeb.enabled():
+        map_url = await castle_changed_map(ctx, changed, since, last_checked is None, now)
+
     if len(changed) == 0:
         await castle_reply(ctx, f"{head}，沒有城堡易主")
+    elif map_url:
+        # 網址用 <> 包起來，discord 就不會另外去抓預覽
+        await castle_reply(ctx, f"{head}，有 {len(changed)} 座城堡易主（共 {total} 次）\n"
+                                f"地圖：<{map_url}>\n（連結 24 小時內有效）")
     else:
-        total = sum(item['count'] for item in changed)
         lines = [f"{head}，有 {len(changed)} 座城堡易主（共 {total} 次）："]
         for item in changed:
             event = item['event']
@@ -347,6 +369,15 @@ async def on_ready():
 
     # 設定遊玩中的狀態
     await bot.change_presence(activity=discord.Game(name=GAME_SERVER_CODE))
+
+    # /castle changed 的地圖頁面要靠 bot 自己開的 http 服務送出去。開不起來不影響其他功能
+    if castleWeb.enabled():
+        try:
+            if await castleWeb.start():
+                print(f"Start castle map web server on port {CASTLE_WEB_PORT}")
+        except Exception:
+            print("城堡地圖網頁服務啟動失敗")
+            traceback.print_exc()
 
     # on_ready 在斷線重連後會再觸發一次，已經在跑就不要重複啟動
     if not watch_castle_owner_change.is_running():

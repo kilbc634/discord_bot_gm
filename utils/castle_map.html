@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>易主城堡地圖</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --surface: #191919;
+    --panel: #222222;
+    --panel-2: #2b2b2b;
+    --line: #3a3a3a;
+    --text: #efefef;
+    --text-2: #9c9c9c;
+    /* 三個陣營的顏色：深色底上三者兩兩之間對色盲也分得開（已用工具驗過），而且每個地方都同時標了陣營名稱 */
+    --f-ezomyte: #338ced;
+    --f-maraketh: #e76624;
+    --f-karui: #00a888;
+    --f-other: #8a8a8a;
+    --mark: #ffffff;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--surface); color: var(--text);
+    font: 14px/1.5 system-ui, -apple-system, "Segoe UI", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+    display: flex; flex-direction: column;
+  }
+  header { padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  h1 { font-size: 17px; margin: 0 0 2px; font-weight: 600; }
+  .sub { color: var(--text-2); font-size: 13px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; margin-top: 8px; font-size: 13px; }
+  .controls label { display: inline-flex; align-items: center; gap: 6px; }
+  select, button {
+    font: inherit; color: var(--text); background: var(--panel-2);
+    border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px;
+  }
+  button { cursor: pointer; }
+  button:hover, select:hover { border-color: #666; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; color: var(--text-2); }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .sw { width: 12px; height: 12px; border-radius: 50%; display: inline-block; flex: none; }
+  .ring { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--mark); display: inline-block; }
+  .ring.seen { border-style: dashed; border-color: var(--text-2); }
+
+  main { flex: 1; min-height: 0; display: flex; }
+  #mapwrap { flex: 1; min-width: 0; position: relative; }
+  #map { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; user-select: none; }
+  #map.dragging { cursor: grabbing; }
+  .zoom { position: absolute; right: 10px; bottom: 10px; display: flex; flex-direction: column; gap: 6px; }
+  .zoom button { width: 34px; height: 34px; padding: 0; font-size: 18px; line-height: 1; }
+  aside { width: 380px; max-width: 42vw; border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; }
+  aside h2 { font-size: 14px; margin: 0; padding: 10px 12px; border-bottom: 1px solid var(--line); font-weight: 600; }
+  aside h2 small { color: var(--text-2); font-weight: 400; margin-left: 6px; }
+  #list { overflow: auto; flex: 1; margin: 0; padding: 0; list-style: none; }
+  #list li { border-bottom: 1px solid var(--line); padding: 8px 10px 8px 6px; display: flex; gap: 6px; cursor: pointer; }
+  #list li:hover { background: var(--panel-2); }
+  #list li.sel { background: #303030; box-shadow: inset 3px 0 0 var(--mark); }
+  #list li.seen .body { opacity: .55; }
+  #list input { width: 18px; height: 18px; margin: 2px 2px 0 2px; flex: none; cursor: pointer; }
+  .row1 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+  .idx { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .fac { display: inline-flex; align-items: center; gap: 5px; color: var(--text-2); }
+  .acct { font-weight: 600; word-break: break-all; }
+  .own { display: inline-flex; align-items: center; min-width: 0; }
+  .cmd { color: var(--text); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; border: 1px solid #555; border-radius: 4px; padding: 0 6px; }
+  .row2, .row3 { color: var(--text-2); font-size: 13px; }
+  .row3 b { color: var(--text); font-weight: 600; }
+  /* 複製按鈕（清單裡的） */
+  .cpy { border: 0; background: transparent; color: var(--text-2); padding: 2px 4px; margin-left: 2px; line-height: 0; vertical-align: -3px; border-radius: 4px; flex: none; }
+  .cpy:hover, .cpy:focus-visible { color: var(--text); background: #3a3a3a; }
+  .cpy svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+  .cpy .ok { display: none; stroke-width: 2.2; }
+  .cpy.done .c1, .cpy.done .c2 { display: none; }
+  .cpy.done .ok { display: inline; }
+  #toast {
+    position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 6; display: none; max-width: 90vw;
+    background: #101010; border: 1px solid #666; border-radius: 6px; padding: 7px 14px; font-size: 13px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, .5); word-break: break-all;
+  }
+  .empty { padding: 16px 12px; color: var(--text-2); }
+
+  #tip {
+    position: fixed; pointer-events: none; z-index: 5; display: none; max-width: 280px;
+    background: #101010; border: 1px solid #555; border-radius: 6px; padding: 7px 10px; font-size: 13px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, .5);
+  }
+  #tip .t1 { font-weight: 600; }
+  #tip .t2 { color: var(--text-2); }
+
+  /* 地圖 */
+  .edge { stroke: #5a5a5a; stroke-width: 1.5; stroke-dasharray: 5 5; }
+  .terr { opacity: .17; }
+  .node circle.dot { stroke: var(--surface); stroke-width: 2; }
+  .node text.num { font-size: 15px; font-weight: 700; fill: #111; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+  .node { cursor: pointer; outline: none; }
+  .node:focus-visible circle.dot, .node:hover circle.dot { stroke: var(--mark); }
+  .node.destroyed circle.dot { fill: #555 !important; }
+  /* 沒易主的城堡壓暗當背景，易主的才跳得出來；滑過、選取、被當成起點時恢復正常 */
+  .node.plain { opacity: .45; }
+  .node.plain:hover, .node.plain:focus-visible, .node.plain.sel, .node.plain.ref { opacity: 1; }
+  .halo { fill: none; stroke: var(--mark); stroke-width: 5; }
+  .glow { fill: url(#glowfill); pointer-events: none; }
+  .pulse { fill: none; stroke: var(--mark); stroke-width: 3; opacity: 0; transform-box: fill-box; transform-origin: center; animation: pulse 2s ease-out infinite; }
+  .pulse.p2 { animation-delay: 1s; }
+  .node.seen .halo { stroke: var(--text-2); stroke-dasharray: 4 4; stroke-width: 2; }
+  .pulse.seen, .glow.seen { display: none; }
+  .node.sel .halo { stroke-width: 8; }
+  .check { display: none; }
+  .node.seen .check { display: block; }
+  .lbl { font-size: 13px; fill: var(--text); text-anchor: middle; paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; pointer-events: none; }
+  .lblg .lbl { font-size: 14px; font-weight: 600; }
+  /* 用 visibility 而不是 display 來藏：藏起來的文字仍然量得到寬度，複製按鈕才排得準 */
+  .lblg.minor { visibility: hidden; }
+  .lblg.minor .lbl { font-size: 11px; font-weight: 400; fill: var(--text-2); }
+  svg.all-labels .lblg.minor { visibility: visible; }
+  .lblg.ref .lbl { font-size: 13px; font-weight: 600; }
+  /* 複製按鈕（地圖上的） */
+  .copy { cursor: pointer; outline: none; }
+  .copy .bg { fill: var(--surface); opacity: .75; }
+  .copy .c1, .copy .c2 { fill: none; stroke: var(--text-2); stroke-width: 1.5; stroke-linejoin: round; }
+  .copy .c1 { fill: var(--surface); }
+  .copy:hover .c1, .copy:hover .c2, .copy:focus-visible .c1, .copy:focus-visible .c2 { stroke: var(--text); }
+  .copy .ok { display: none; fill: none; stroke: var(--text); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+  .copy.done .c1, .copy.done .c2 { display: none; }
+  .copy.done .ok { display: block; }
+  .guide { stroke: var(--mark); stroke-width: 2.5; stroke-dasharray: 2 6; stroke-linecap: round; fill: none; }
+  .guide-dot { fill: none; stroke: var(--mark); stroke-width: 2; stroke-dasharray: 3 3; }
+  @keyframes pulse { 0% { transform: scale(.8); opacity: 1; } 100% { transform: scale(2.6); opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
+
+  @media (max-width: 820px) {
+    main { flex-direction: column; }
+    #mapwrap { flex: none; height: 56vh; }
+    aside { width: auto; max-width: none; border-left: 0; border-top: 1px solid var(--line); flex: 1; min-height: 0; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>易主城堡地圖</h1>
+  <div class="sub" id="sub"></div>
+  <div class="controls">
+    <label>我的陣營
+      <select id="myfaction"><option value="">未設定</option></select>
+    </label>
+    <label><input type="checkbox" id="alllabels"> 顯示所有城主名稱</label>
+    <div class="legend" id="legend"></div>
+  </div>
+</header>
+<main>
+  <div id="mapwrap">
+    <svg id="map" role="group" aria-label="城堡地圖，易主的城堡以白色外圈標示"></svg>
+    <div class="zoom">
+      <button id="zin" title="放大" aria-label="放大">+</button>
+      <button id="zout" title="縮小" aria-label="縮小">−</button>
+      <button id="zfit" title="顯示全圖" aria-label="顯示全圖">⤢</button>
+    </div>
+  </div>
+  <aside>
+    <h2>易主的城堡<small id="progress"></small></h2>
+    <ul id="list"></ul>
+  </aside>
+</main>
+<div id="tip"></div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script id="data" type="application/json">__CASTLE_DATA__</script>
+<script>
+(function () {
+  'use strict';
+  var D = JSON.parse(document.getElementById('data').textContent);
+  var NS = 'http://www.w3.org/2000/svg';
+  var U = 40;            // 輿圖一格 = 40 個 SVG 單位
+  var FACTIONS = {
+    Ezomyte:  { zh: '艾茲麥',   color: 'var(--f-ezomyte)' },
+    Maraketh: { zh: '馬拉克斯', color: 'var(--f-maraketh)' },
+    Karui:    { zh: '卡魯',     color: 'var(--f-karui)' }
+  };
+  function fcolor(f) { return (FACTIONS[f] || {}).color || 'var(--f-other)'; }
+  function fname(f) { return f ? (FACTIONS[f] ? f + ' ' + FACTIONS[f].zh : f) : '無陣營'; }
+
+  var castles = {};
+  D.castles.forEach(function (c) { castles[c.i] = c; });
+  var changed = {};
+  D.changed.forEach(function (c) { changed[c.i] = c; });
+
+  // 一座易主城堡「現在」的樣子。地圖資料比易主紀錄新，兩邊對不上就代表紀錄之後又易主了一次：
+  // 這時現任以地圖為準，紀錄裡的「新城主」變成前任，時間改用地圖上的佔領時間
+  function current(ch) {
+    var c = castles[ch.i];
+    if (!c) return { f: ch.to.f, a: ch.to.a, d: ch.to.destroyed, when: ch.captured, prev: ch.from };
+    var same = c.a === ch.to.a && c.f === ch.to.f;
+    return { f: c.f, a: c.a, d: c.d, when: same ? ch.captured : c.cap, prev: same ? ch.from : ch.to };
+  }
+
+  // ---- 複製城主名稱 ----
+  // 頁面是用 http（不是 https）送出的，這種頁面瀏覽器不提供新的剪貼簿 API，所以保留舊做法當後備
+  function legacyCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text; ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(ta);
+    ta.select(); ta.setSelectionRange(0, text.length);
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    return ok;
+  }
+  var toastTimer = null;
+  function toast(text) {
+    var t = document.getElementById('toast');
+    t.textContent = text; t.style.display = 'block';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.style.display = 'none'; }, 2200);
+  }
+  function copyText(text, el) {
+    function done(ok) {
+      if (!ok) { toast('複製失敗，請手動選取：' + text); return; }
+      el.classList.add('done');
+      toast('已複製 ' + text);
+      setTimeout(function () { el.classList.remove('done'); }, 1500);
+    }
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(legacyCopy(text)); });
+    } else {
+      done(legacyCopy(text));
+    }
+  }
+  var COPY_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect class="c1" x="5.5" y="5.5" width="8" height="9" rx="1.6"/>' +
+    '<path class="c2" d="M3.5 10.5h-.5a1.5 1.5 0 0 1-1.5-1.5v-6a1.5 1.5 0 0 1 1.5-1.5h5a1.5 1.5 0 0 1 1.5 1.5v.5"/>' +
+    '<path class="ok" d="M3 8.5l3.2 3.2L13 4"/></svg>';
+  // 清單裡用的複製按鈕
+  function htmlCopy(text) {
+    var b = htmlEl('button', 'cpy');
+    b.type = 'button'; b.title = '複製城主名稱';
+    b.setAttribute('aria-label', '複製城主名稱 ' + text);
+    b.innerHTML = COPY_SVG;                  // 固定的圖示，不含任何外部資料
+    b.addEventListener('click', function (e) { e.stopPropagation(); copyText(text, b); });
+    return b;
+  }
+  // 地圖標籤旁的複製按鈕，回傳 { el, place }，place() 會依文字目前的寬度重新排位置
+  function svgCopy(text, label, cx, y) {
+    var g = svgEl('g', { 'class': 'copy', tabindex: 0, role: 'button' });
+    g.setAttribute('aria-label', '複製城主名稱 ' + text);
+    g.appendChild(svgEl('title', {}, '複製城主名稱'));
+    g.appendChild(svgEl('rect', { 'class': 'bg', x: -3, y: -3, width: 22, height: 22, rx: 4 }));   // 也是放大的可點擊範圍
+    g.appendChild(svgEl('rect', { 'class': 'c1', x: 5.5, y: 5.5, width: 8, height: 9, rx: 1.6 }));
+    g.appendChild(svgEl('path', { 'class': 'c2', d: 'M3.5 10.5h-.5a1.5 1.5 0 0 1-1.5-1.5v-6a1.5 1.5 0 0 1 1.5-1.5h5a1.5 1.5 0 0 1 1.5 1.5v.5' }));
+    g.appendChild(svgEl('path', { 'class': 'ok', d: 'M3 8.5l3.2 3.2L13 4' }));
+    g.addEventListener('click', function (e) { e.stopPropagation(); if (!moved) copyText(text, g); });
+    g.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); copyText(text, g); } });
+    function place() { g.setAttribute('transform', 'translate(' + (cx + label.getComputedTextLength() / 2 + 6) + ' ' + (y - 12.5) + ')'); }
+    return { el: g, place: place };
+  }
+
+  // ---- 小工具 ----
+  function svgEl(name, attrs, text) {
+    var e = document.createElementNS(NS, name);
+    for (var k in attrs) e.setAttribute(k, attrs[k]);
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function htmlEl(name, cls, text) {
+    var e = document.createElement(name);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;   // 城主名稱來自外部資料，一律當純文字放進去
+    return e;
+  }
+  function num(n) { return Number(n || 0).toLocaleString('en-US'); }
+  // 同一個帳號目前持有幾座城堡
+  function ownedBy(account) {
+    return D.castles.filter(function (o) { return o.a === account && !o.d; }).length;
+  }
+  function ago(iso) {
+    var t = Date.parse(iso);
+    if (isNaN(t)) return '時間不明';
+    var m = Math.max(0, Math.round((Date.now() - t) / 60000));
+    if (m < 60) return m + ' 分鐘前';
+    if (m < 60 * 48) return Math.round(m / 60) + ' 小時前';
+    return Math.round(m / 1440) + ' 天前';
+  }
+  function localTime(ms) {
+    return new Date(ms).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+  }
+  function store(key, value) {
+    try {
+      if (value === undefined) return JSON.parse(localStorage.getItem(key));
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch (e) { return null; }
+  }
+  var SX = function (c) { return (c.x - minX) * U; };
+  var SY = function (c) { return (maxY - c.y) * U; };   // 輿圖的 y 是往上遞增
+
+  var xs = D.castles.map(function (c) { return c.x; }), ys = D.castles.map(function (c) { return c.y; });
+  var minX = Math.min.apply(null, xs), maxX = Math.max.apply(null, xs);
+  var minY = Math.min.apply(null, ys), maxY = Math.max.apply(null, ys);
+  var FULL = { x: -2.5 * U, y: -2.5 * U, w: (maxX - minX + 5) * U, h: (maxY - minY + 5) * U };
+
+  // ---- 狀態 ----
+  var seenKey = 'castleMap:seen:' + D.token;
+  var seen = {};
+  (store(seenKey) || []).forEach(function (i) { seen[i] = true; });
+  var myFaction = store('castleMap:faction') || '';
+  var selected = null;
+
+  // ---- 標題 ----
+  var total = D.changed.reduce(function (n, c) { return n + c.count; }, 0);
+  document.getElementById('sub').textContent =
+    (D.user ? D.user + '｜' : '') +
+    (D.first_time ? '近 24 小時內' : localTime(D.since * 1000) + ' 之後') +
+    '有 ' + D.changed.length + ' 座城堡易主（共 ' + total + ' 次）｜地圖資料時間 ' + localTime(D.created * 1000);
+
+  var legend = document.getElementById('legend');
+  var present = {};
+  D.castles.forEach(function (c) { if (c.f) present[c.f] = (present[c.f] || 0) + 1; });
+  Object.keys(present).sort().forEach(function (f) {
+    var s = htmlEl('span');
+    var sw = htmlEl('i', 'sw'); sw.style.background = fcolor(f);
+    s.appendChild(sw); s.appendChild(document.createTextNode(fname(f) + ' ' + present[f]));
+    legend.appendChild(s);
+    var o = htmlEl('option', null, fname(f)); o.value = f;
+    document.getElementById('myfaction').appendChild(o);
+  });
+  [['ring', '易主（還沒看）'], ['ring seen', '易主（已看）']].forEach(function (p) {
+    var s = htmlEl('span'); s.appendChild(htmlEl('i', p[0])); s.appendChild(document.createTextNode(p[1])); legend.appendChild(s);
+  });
+  document.getElementById('myfaction').value = present[myFaction] ? myFaction : '';
+  myFaction = document.getElementById('myfaction').value;
+
+  // ---- 地圖 ----
+  var svg = document.getElementById('map');
+  var defs = svgEl('defs');
+  var grad = svgEl('radialGradient', { id: 'glowfill' });
+  [[0, .6], [.4, .32], [1, 0]].forEach(function (st) { grad.appendChild(svgEl('stop', { offset: st[0], 'stop-color': '#ffffff', 'stop-opacity': st[1] })); });
+  defs.appendChild(grad); svg.appendChild(defs);
+  // 由下到上：陣營色塊、連線、易主的光暈與脈動、引導線、一般城堡、易主的城堡、名稱
+  var gTerr = svgEl('g'), gEdge = svgEl('g'), gPulse = svgEl('g'), gGuide = svgEl('g'), gNode = svgEl('g'), gNodeTop = svgEl('g'), gLabel = svgEl('g');
+  [gTerr, gEdge, gPulse, gGuide, gNode, gNodeTop, gLabel].forEach(function (g) { svg.appendChild(g); });
+
+  Object.keys(present).sort().forEach(function (f) {
+    var g = svgEl('g', { 'class': 'terr', fill: fcolor(f) });
+    D.castles.forEach(function (c) {
+      if (c.f === f && !c.d) g.appendChild(svgEl('circle', { cx: SX(c), cy: SY(c), r: 1.6 * U }));
+    });
+    gTerr.appendChild(g);
+  });
+  D.castles.forEach(function (c) {
+    (c.adj || []).forEach(function (j) {
+      var o = castles[j];
+      if (o && c.i < j) gEdge.appendChild(svgEl('line', { 'class': 'edge', x1: SX(c), y1: SY(c), x2: SX(o), y2: SY(o) }));
+    });
+  });
+
+  var nodeEl = {};
+  var placed = [];
+  var copyPlace = {};
+  // 易主城堡的名稱要放哪：依序試下方、上方、右邊、左邊、更下面、更上面，
+  // 挑一個不會壓到其他城堡、也不會壓到已經放好的名稱的位置；都會壓到就挑壓到最少的
+  // tw 是文字的半寬（實際量出來的），右邊另外留複製按鈕的位置
+  function placeLabel(c, tw) {
+    var x = SX(c), y = SY(c), side = 0.82 * U + tw;
+    var cands = [[x, y + 1.14 * U], [x, y - 0.88 * U], [x + side + 4, y + 5], [x - side - 22, y + 5], [x, y + 1.62 * U], [x, y - 1.36 * U]];
+    var best = null, bestScore = Infinity;
+    cands.forEach(function (cand, k) {
+      var box = { x1: cand[0] - tw - 3, x2: cand[0] + tw + 24, y1: cand[1] - 14, y2: cand[1] + 4 };
+      var score = k * 0.01;      // 同分時偏好排在前面的位置
+      placed.forEach(function (b) { if (box.x1 < b.x2 && box.x2 > b.x1 && box.y1 < b.y2 && box.y2 > b.y1) score += 2; });
+      D.castles.forEach(function (o) {
+        if (o.i === c.i) return;
+        var r = (changed[o.i] ? 0.7 : 0.44) * U, ox = SX(o), oy = SY(o);
+        var nx = Math.max(box.x1, Math.min(ox, box.x2)), ny = Math.max(box.y1, Math.min(oy, box.y2));
+        if ((nx - ox) * (nx - ox) + (ny - oy) * (ny - oy) < r * r) score += changed[o.i] ? 2 : 1;
+      });
+      if (score < bestScore) { bestScore = score; best = { x: cand[0], y: cand[1], box: box }; }
+    });
+    placed.push(best.box);
+    return best;
+  }
+  D.castles.forEach(function (c) {
+    var ch = changed[c.i];
+    var g = svgEl('g', { 'class': 'node' + (ch ? '' : ' plain') + (c.d ? ' destroyed' : ''), tabindex: 0, role: 'button', transform: 'translate(' + SX(c) + ' ' + SY(c) + ')' });
+    g.setAttribute('aria-label', '城堡 ' + c.i + '，' + fname(c.f) + '，' + (c.a || '無城主') + (ch ? '，' + ago(current(ch).when) + '易主' : ''));
+    g.appendChild(svgEl('circle', { r: 0.5 * U, fill: 'transparent' }));   // 放大可點擊範圍
+    if (ch) {
+      var fx = svgEl('g', { id: 'fx' + c.i });
+      fx.appendChild(svgEl('circle', { 'class': 'glow', cx: SX(c), cy: SY(c), r: 1.7 * U }));
+      fx.appendChild(svgEl('circle', { 'class': 'pulse', cx: SX(c), cy: SY(c), r: 0.62 * U }));
+      fx.appendChild(svgEl('circle', { 'class': 'pulse p2', cx: SX(c), cy: SY(c), r: 0.62 * U }));
+      gPulse.appendChild(fx);
+      g.appendChild(svgEl('circle', { 'class': 'halo', r: 0.64 * U }));
+    }
+    g.appendChild(svgEl('circle', { 'class': 'dot', r: (ch ? 0.46 : 0.42) * U, fill: fcolor(c.f) }));
+    g.appendChild(svgEl('text', { 'class': 'num' }, c.i));
+    if (ch) {
+      var ck = svgEl('g', { 'class': 'check', transform: 'translate(' + 0.46 * U + ' ' + (-0.46 * U) + ')' });
+      ck.appendChild(svgEl('circle', { r: 7.5, fill: '#101010', stroke: 'var(--text-2)', 'stroke-width': 1.5 }));
+      ck.appendChild(svgEl('path', { d: 'M-3.4 0 L-0.8 3 L3.8 -3', fill: 'none', stroke: 'var(--text)', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+      g.appendChild(ck);
+    }
+    (ch ? gNodeTop : gNode).appendChild(g);
+    nodeEl[c.i] = g;
+    var name = c.a || '（無城主）';
+    var lx = SX(c), ly = SY(c) + 0.88 * U;
+    var lg = svgEl('g', { 'class': 'lblg' + (ch ? '' : ' minor'), id: 'lbl' + c.i });
+    var lt = svgEl('text', { 'class': 'lbl' }, name);
+    lg.appendChild(lt);
+    gLabel.appendChild(lg);
+    if (ch) {
+      var pos = placeLabel(c, lt.getComputedTextLength() / 2);
+      lx = pos.x; ly = pos.y;
+    }
+    lt.setAttribute('x', lx); lt.setAttribute('y', ly);
+    if (c.a) {
+      var cp = svgCopy(c.a, lt, lx, ly);
+      lg.appendChild(cp.el);
+      cp.place();
+      copyPlace[c.i] = cp.place;
+    }
+
+    g.addEventListener('click', function () { if (!moved) select(c.i, false); });
+    g.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(c.i, false); } });
+    g.addEventListener('pointerenter', function (e) { showTip(c, e.clientX, e.clientY); });
+    g.addEventListener('pointermove', function (e) { showTip(c, e.clientX, e.clientY); });
+    g.addEventListener('pointerleave', hideTip);
+    g.addEventListener('focus', function () { var b = g.getBoundingClientRect(); showTip(c, b.right, b.top); });
+    g.addEventListener('blur', hideTip);
+  });
+
+  // ---- 提示框 ----
+  var tip = document.getElementById('tip');
+  function showTip(c, x, y) {
+    tip.textContent = '';
+    tip.appendChild(htmlEl('div', 't1', '#' + c.i + '　' + (c.a || '（無城主）')));
+    tip.appendChild(htmlEl('div', 't2', fname(c.f) + (c.d ? '｜已摧毀' : c.ua ? '｜被攻擊中' : '')));
+    tip.appendChild(htmlEl('div', 't2', '佔領於 ' + ago(c.cap) + '｜指揮官 ' + num(c.c) + '｜強度 ' + Math.round(c.s * 100) + '%'));
+    var ch = changed[c.i];
+    if (ch) {
+      var cur = current(ch);
+      tip.appendChild(htmlEl('div', 't2', '前任：' + fname(cur.prev.f) + ' ' + (cur.prev.a || '（無城主）') + (ch.count > 1 ? '（期間易主 ' + ch.count + ' 次）' : '')));
+    }
+    tip.style.display = 'block';
+    var w = tip.offsetWidth, h = tip.offsetHeight;
+    tip.style.left = Math.max(6, Math.min(window.innerWidth - w - 6, x + 14)) + 'px';
+    tip.style.top = Math.max(6, Math.min(window.innerHeight - h - 6, y + 14)) + 'px';
+  }
+  function hideTip() { tip.style.display = 'none'; }
+
+  // ---- 從我方城堡怎麼走 ----
+  // 遊戲內的城堡列表只能跳到自己陣營的城堡，所以替每座易主的城堡找最近的我方城堡當起點
+  function nearestOwn(c) {
+    var best = null, bd = Infinity;
+    D.castles.forEach(function (o) {
+      if (o.f !== myFaction || o.d || !o.a || o.i === c.i) return;
+      var d = Math.pow(o.x - c.x, 2) + Math.pow(o.y - c.y, 2);
+      if (d < bd) { bd = d; best = o; }
+    });
+    return best;
+  }
+  function direction(from, to) {
+    var dx = to.x - from.x, dy = to.y - from.y, parts = [];
+    if (dx) parts.push((dx > 0 ? '往右 ' : '往左 ') + Math.abs(dx) + ' 格');
+    if (dy) parts.push((dy > 0 ? '往上 ' : '往下 ') + Math.abs(dy) + ' 格');
+    return parts.join('、') || '同一格';
+  }
+  function hint(c) {
+    var d = htmlEl('div', 'row3');
+    if (!myFaction) return null;
+    if (c.f === myFaction && c.a && !c.d) {
+      var n = ownedBy(c.a);
+      d.appendChild(document.createTextNode('我方城堡，在遊戲內用城主名稱搜尋就能跳轉' +
+        (n > 1 ? '（這位城主共有 ' + n + ' 座，用指揮官數量分辨）' : '')));
+      return d;
+    }
+    var o = nearestOwn(c);
+    if (!o) return null;
+    d.appendChild(document.createTextNode('從我方 '));
+    d.appendChild(htmlEl('b', null, '#' + o.i + ' ' + o.a));
+    d.appendChild(htmlCopy(o.a));
+    var n = ownedBy(o.a);
+    d.appendChild(document.createTextNode('（指揮官 ' + num(o.c) + (n > 1 ? '，這位城主共有 ' + n + ' 座' : '') + '）' + direction(o, c)));
+    return d;
+  }
+
+  // ---- 清單（也是地圖內容的文字版） ----
+  var list = document.getElementById('list');
+  var rowEl = {};
+  function buildList() {
+    list.textContent = '';
+    rowEl = {};
+    if (!D.changed.length) { list.appendChild(htmlEl('li', 'empty', '這段期間沒有城堡易主')); return; }
+    D.changed.forEach(function (ch) {
+      var cur = current(ch);
+      var li = htmlEl('li');
+      var cb = document.createElement('input');
+      cb.type = 'checkbox'; cb.checked = !!seen[ch.i]; cb.title = '標記為已看';
+      cb.setAttribute('aria-label', '城堡 ' + ch.i + ' 已看');
+      cb.addEventListener('click', function (e) { e.stopPropagation(); });
+      cb.addEventListener('change', function () { setSeen(ch.i, cb.checked); });
+      li.appendChild(cb);
+      var body = htmlEl('div', 'body');
+      var r1 = htmlEl('div', 'row1');
+      r1.appendChild(htmlEl('span', 'idx', '#' + ch.i));
+      var fac = htmlEl('span', 'fac'); var sw = htmlEl('i', 'sw'); sw.style.background = fcolor(cur.f);
+      fac.appendChild(sw); fac.appendChild(document.createTextNode(fname(cur.f)));
+      r1.appendChild(fac);
+      var own = htmlEl('span', 'own');
+      own.appendChild(htmlEl('span', 'acct', cur.d || !cur.a ? '已摧毀（無城主）' : cur.a));
+      if (cur.a && !cur.d) own.appendChild(htmlCopy(cur.a));
+      r1.appendChild(own);
+      if (castles[ch.i] && !cur.d) r1.appendChild(htmlEl('span', 'cmd', '指揮官 ' + num(castles[ch.i].c)));
+      body.appendChild(r1);
+      body.appendChild(htmlEl('div', 'row2', ago(cur.when) + '易主' + (ch.count > 1 ? '（期間 ' + ch.count + ' 次）' : '') +
+        '｜前任 ' + fname(cur.prev.f) + ' ' + (cur.prev.a || '（無城主）')));
+      var h = castles[ch.i] ? hint(castles[ch.i]) : null;
+      if (h) body.appendChild(h);
+      li.appendChild(body);
+      li.addEventListener('click', function () { select(ch.i, true); });
+      if (seen[ch.i]) li.classList.add('seen');
+      if (selected === ch.i) li.classList.add('sel');
+      list.appendChild(li);
+      rowEl[ch.i] = li;
+    });
+  }
+  function refreshSeen() {
+    var n = 0;
+    D.changed.forEach(function (ch) {
+      var on = !!seen[ch.i];
+      if (on) n++;
+      if (nodeEl[ch.i]) nodeEl[ch.i].classList.toggle('seen', on);
+      var fx = document.getElementById('fx' + ch.i);
+      if (fx) Array.prototype.forEach.call(fx.children, function (e) { e.classList.toggle('seen', on); });
+      if (rowEl[ch.i]) { rowEl[ch.i].classList.toggle('seen', on); rowEl[ch.i].querySelector('input').checked = on; }
+    });
+    document.getElementById('progress').textContent = D.changed.length ? '已看 ' + n + ' / ' + D.changed.length : '';
+  }
+  function setSeen(i, on) {
+    if (on) seen[i] = true; else delete seen[i];
+    store(seenKey, Object.keys(seen).map(Number));
+    refreshSeen();
+  }
+
+  // ---- 選取 ----
+  function select(i, zoom) {
+    if (selected != null) {
+      if (nodeEl[selected]) nodeEl[selected].classList.remove('sel');
+      if (rowEl[selected]) rowEl[selected].classList.remove('sel');
+    }
+    selected = i;
+    var c = castles[i];
+    if (nodeEl[i]) nodeEl[i].classList.add('sel');
+    if (rowEl[i]) { rowEl[i].classList.add('sel'); if (!zoom) rowEl[i].scrollIntoView({ block: 'nearest' }); }
+    drawGuide();
+    if (zoom && c) focusOn(c);
+  }
+  function drawGuide() {
+    gGuide.textContent = '';
+    Array.prototype.forEach.call(document.querySelectorAll('.lblg.ref'), function (e) {
+      e.classList.remove('ref'); e.classList.add('minor');
+      var i = e.id.slice(3);
+      if (copyPlace[i]) copyPlace[i]();
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('.node.ref'), function (e) { e.classList.remove('ref'); });
+    var c = castles[selected];
+    if (!c || !myFaction || !changed[c.i] || (c.f === myFaction && c.a && !c.d)) return;
+    var o = nearestOwn(c);
+    if (!o) return;
+    gGuide.appendChild(svgEl('line', { 'class': 'guide', x1: SX(o), y1: SY(o), x2: SX(c), y2: SY(c) }));
+    gGuide.appendChild(svgEl('circle', { 'class': 'guide-dot', cx: SX(o), cy: SY(o), r: 0.66 * U }));
+    var l = document.getElementById('lbl' + o.i);
+    if (l && l.classList.contains('minor')) { l.classList.remove('minor'); l.classList.add('ref'); if (copyPlace[o.i]) copyPlace[o.i](); }
+    if (nodeEl[o.i]) nodeEl[o.i].classList.add('ref');
+  }
+
+  // ---- 平移與縮放 ----
+  var vb = { x: FULL.x, y: FULL.y, w: FULL.w, h: FULL.h };
+  function applyVB() { svg.setAttribute('viewBox', vb.x + ' ' + vb.y + ' ' + vb.w + ' ' + vb.h); }
+  function unitsPerPx() { return Math.max(vb.w / svg.clientWidth, vb.h / svg.clientHeight); }
+  function toSvg(px, py) {
+    var b = svg.getBoundingClientRect(), k = unitsPerPx();
+    return { x: vb.x + vb.w / 2 + (px - b.left - b.width / 2) * k, y: vb.y + vb.h / 2 + (py - b.top - b.height / 2) * k };
+  }
+  function zoomAt(px, py, factor) {
+    var w = Math.min(FULL.w * 1.2, Math.max(6 * U, vb.w * factor));
+    factor = w / vb.w;
+    var p = toSvg(px, py);
+    vb.x = p.x - (p.x - vb.x) * factor; vb.y = p.y - (p.y - vb.y) * factor;
+    vb.w *= factor; vb.h *= factor;
+    applyVB();
+  }
+  function focusOn(c) {
+    var aspect = svg.clientHeight / svg.clientWidth || 0.6;
+    var w = Math.min(FULL.w, 18 * U), h = w * aspect;
+    vb = { x: SX(c) - w / 2, y: SY(c) - h / 2, w: w, h: h };
+    applyVB();
+  }
+  function centerZoom(f) { var b = svg.getBoundingClientRect(); zoomAt(b.left + b.width / 2, b.top + b.height / 2, f); }
+  document.getElementById('zin').addEventListener('click', function () { centerZoom(0.7); });
+  document.getElementById('zout').addEventListener('click', function () { centerZoom(1 / 0.7); });
+  document.getElementById('zfit').addEventListener('click', function () { vb = { x: FULL.x, y: FULL.y, w: FULL.w, h: FULL.h }; applyVB(); });
+  svg.addEventListener('wheel', function (e) { e.preventDefault(); zoomAt(e.clientX, e.clientY, Math.exp(e.deltaY * 0.0015)); }, { passive: false });
+
+  var pointers = {}, moved = false, pinch = 0;
+  svg.addEventListener('pointerdown', function (e) {
+    pointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+    moved = false; pinch = 0;
+  });
+  svg.addEventListener('pointermove', function (e) {
+    var p = pointers[e.pointerId];
+    if (!p) return;
+    var ids = Object.keys(pointers), k = unitsPerPx();
+    var dx = e.clientX - p.x, dy = e.clientY - p.y;
+    if (ids.length === 1) {
+      if (!moved && Math.abs(dx) + Math.abs(dy) < 5) return;
+      moved = true; hideTip(); svg.classList.add('dragging');
+      vb.x -= dx * k; vb.y -= dy * k; applyVB();
+    }
+    p.x = e.clientX; p.y = e.clientY;
+    if (ids.length === 2) {
+      var a = pointers[ids[0]], b = pointers[ids[1]];
+      var dist = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinch) zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, pinch / dist);
+      pinch = dist; moved = true;
+    }
+  });
+  function endPointer(e) { delete pointers[e.pointerId]; pinch = 0; svg.classList.remove('dragging'); }
+  svg.addEventListener('pointerup', endPointer);
+  svg.addEventListener('pointercancel', endPointer);
+  svg.addEventListener('pointerleave', function (e) { if (e.pointerType === 'mouse') endPointer(e); });
+
+  // ---- 控制項 ----
+  document.getElementById('myfaction').addEventListener('change', function (e) {
+    myFaction = e.target.value;
+    store('castleMap:faction', myFaction);
+    buildList(); refreshSeen(); drawGuide();
+  });
+  document.getElementById('alllabels').addEventListener('change', function (e) { svg.classList.toggle('all-labels', e.target.checked); });
+
+  applyVB();
+  buildList();
+  refreshSeen();
+})();
+</script>
+</body>
+</html>

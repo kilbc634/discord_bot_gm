@@ -15,6 +15,7 @@ KEY_WATCHES = 'discord_bot_gm:castle:watches'    # hash: "{user_id}:{index}" -> 
 KEY_EVENTS = 'discord_bot_gm:castle:events'      # list: 所有城堡的易主紀錄，新的在前
 KEY_PENDING = 'discord_bot_gm:castle:pending'    # list: 還沒送出的通知
 KEY_LAST_CHECKED = 'discord_bot_gm:castle:last_checked'  # hash: user_id -> 上次用 /castle changed 的時間(unix 秒)
+KEY_PAGE_PREFIX = 'discord_bot_gm:castle:page:'          # string(有過期時間): 一次 /castle changed 的地圖頁面資料
 EVENTS_MAX = 5000
 
 # 判斷「易主」只看這三個欄位。commanders / relative_strength 幾乎每一版都在變，不能拿來比
@@ -233,6 +234,15 @@ async def get_last_checked(user_id):
 
 async def set_last_checked(user_id, timestamp):
     await Redis_client.hset(KEY_LAST_CHECKED, str(user_id), int(timestamp))
+
+# 地圖頁面的資料，存 ttl_sec 秒後由 redis 自動刪掉
+async def save_page(token, payload, ttl_sec):
+    await Redis_client.set(KEY_PAGE_PREFIX + token, json.dumps(payload, ensure_ascii=False), ex=ttl_sec)
+
+# 不存在或已過期回傳 None
+async def load_page(token):
+    raw = await Redis_client.get(KEY_PAGE_PREFIX + token)
+    return json.loads(raw) if raw else None
 
 
 #############################################################################
