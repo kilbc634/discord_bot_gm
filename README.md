@@ -14,6 +14,7 @@ Test for slash command
 | `/castle list` | 自己訂閱的城堡與目前城主 |
 | `/castle info target` | 單一城堡目前狀態 |
 | `/castle history [index]` | bot 紀錄到的易主（開始輪巡之後才有） |
+| `/castle changed` | 自己上次查看之後易主過的城堡，每座只列一次；第一次使用列出近 24 小時 |
 
 官方 API 沒有城堡名稱，遊戲內也看不到城堡編號。`target` 符合多座城堡（例如同一個城主有好幾座）時，
 bot 會列出每座的指揮官數、座標與相鄰城堡的城主，對照遊戲地圖上相連的城堡來找出編號。

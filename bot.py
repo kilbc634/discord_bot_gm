@@ -3,6 +3,7 @@ import discord
 from discord import option
 from discord.ext import tasks
 import asyncio
+import time
 import traceback
 from datetime import datetime
 from utils import jenkinsContent
@@ -115,6 +116,22 @@ def castle_join(lines, limit=1900):
         output.append(line)
         size += len(line) + 1
     return "\n".join(output)
+
+# 把多行文字切成數則訊息，每則都在 discord 單則訊息長度內。用在「內容不能被截掉」的回覆
+def castle_chunks(lines, limit=1900):
+    chunks = []
+    current = []
+    size = 0
+    for line in lines:
+        if current and size + len(line) + 1 > limit:
+            chunks.append("\n".join(current))
+            current = []
+            size = 0
+        current.append(line)
+        size += len(line) + 1
+    if current:
+        chunks.append("\n".join(current))
+    return chunks
 
 # 每個 /castle 指令開頭都先過這裡：檢查頻道，並先 defer（之後要打 API / redis，會超過 3 秒的回應期限）
 # 指令的回覆都是公開的，頻道裡的人都看得到（只有「用錯頻道」的提示是私人的，免得吵到別的頻道）
@@ -245,6 +262,37 @@ async def castle_history(ctx: discord.ApplicationContext, index: int = None):
     lines = ["最近的易主紀錄：" if index is None else f"城堡 #{index} 最近的易主紀錄："]
     lines += [castle_event_brief(event) for event in events]
     await castle_reply(ctx, castle_join(lines))
+
+
+@castle_group.command(name='changed')
+async def castle_changed(ctx: discord.ApplicationContext):
+    """列出你上次查看之後易主過的城堡，每座只列一次（第一次使用會列出近 24 小時）"""
+    if not await castle_prepare(ctx):
+        return
+    # 「這次查看的時間」在讀紀錄之前就先定下來，讀取期間才寫進來的易主，下次查看還看得到
+    now = int(time.time())
+    last_checked = await castleContent.get_last_checked(ctx.author.id)
+    since = last_checked if last_checked is not None else now - 24 * 60 * 60
+    changed = await castleContent.get_changed_since(since)
+
+    head = f"你上次查看是 <t:{last_checked}:R>" if last_checked is not None else "這是你第一次查看，列出近 24 小時"
+    if len(changed) == 0:
+        await castle_reply(ctx, f"{head}，沒有城堡易主")
+    else:
+        total = sum(item['count'] for item in changed)
+        lines = [f"{head}，有 {len(changed)} 座城堡易主（共 {total} 次）："]
+        for item in changed:
+            event = item['event']
+            line = (f"**#{event['index']}** {castle_owner(event['to']['faction'], event['to']['account'])}"
+                    f"，最後易主 {castle_time(event['captured'])}")
+            if item['count'] > 1:
+                line += f"（期間 {item['count']} 次）"
+            lines.append(line)
+        # 這份清單看完就會被記成「已查看」，所以不能截斷，太長就分成多則送
+        for text in castle_chunks(lines):
+            await castle_reply(ctx, text)
+
+    await castleContent.set_last_checked(ctx.author.id, now)
 
 
 # 把 redis 裡還沒送出的易主通知發到頻道，送出一則才移除一則，中途失敗的下次輪巡會再送

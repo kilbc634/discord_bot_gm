@@ -14,6 +14,7 @@ KEY_SNAPSHOT = 'discord_bot_gm:castle:snapshot'  # string: 上一次輪巡看到
 KEY_WATCHES = 'discord_bot_gm:castle:watches'    # hash: "{user_id}:{index}" -> {"note", "created"}
 KEY_EVENTS = 'discord_bot_gm:castle:events'      # list: 所有城堡的易主紀錄，新的在前
 KEY_PENDING = 'discord_bot_gm:castle:pending'    # list: 還沒送出的通知
+KEY_LAST_CHECKED = 'discord_bot_gm:castle:last_checked'  # hash: user_id -> 上次用 /castle changed 的時間(unix 秒)
 EVENTS_MAX = 5000
 
 # 判斷「易主」只看這三個欄位。commanders / relative_strength 幾乎每一版都在變，不能拿來比
@@ -205,6 +206,33 @@ async def get_events(index=None, limit=10):
             if len(events) >= limit:
                 break
     return events
+
+
+# since_ts 之後有易主過的城堡，每座只回一筆（最後一次易主），最近易主的排前面
+# 回傳 [{'event': 最後一次易主的事件, 'count': 這段期間易主幾次}]
+# 用 detected（bot 偵測到的時間）來篩，不用 captured：輪巡有延遲，
+# 用 captured 的話「上次查看之前就發生、之後才偵測到」的易主會漏掉
+async def get_changed_since(since_ts):
+    rows = await Redis_client.lrange(KEY_EVENTS, 0, EVENTS_MAX - 1)
+    changed = {}
+    for row in rows:
+        event = json.loads(row)
+        if event['detected'] <= since_ts:
+            # list 是新的在前，遇到第一筆太舊的，後面就都不用看了
+            break
+        if event['index'] in changed:
+            changed[event['index']]['count'] += 1
+        else:
+            changed[event['index']] = {'event': event, 'count': 1}
+    return sorted(changed.values(), key=lambda item: item['event']['captured'] or '', reverse=True)
+
+# 每個使用者上次用 /castle changed 的時間，沒用過回傳 None
+async def get_last_checked(user_id):
+    raw = await Redis_client.hget(KEY_LAST_CHECKED, str(user_id))
+    return int(raw) if raw else None
+
+async def set_last_checked(user_id, timestamp):
+    await Redis_client.hset(KEY_LAST_CHECKED, str(user_id), int(timestamp))
 
 
 #############################################################################
