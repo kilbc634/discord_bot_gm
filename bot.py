@@ -65,6 +65,24 @@ def castle_brief(castle):
     text += f"，佔領於 {castle_time(castle['captured'])}"
     return text
 
+# 相鄰城堡與它們的城主。遊戲內看不到城堡編號，但地圖上看得到相連的城堡是誰的，可以拿來對照
+def castle_neighbours(castles, castle):
+    names = []
+    for index in castle['adjacent']:
+        neighbour = castles.get(index)
+        names.append(f"#{index} {castle_owner(neighbour['faction'], neighbour['account'])}" if neighbour else f"#{index}")
+    return '、'.join(names) if names else '無'
+
+# target 符合多座城堡時列給使用者挑的清單。同一個城主的城堡光看城主分不出來，
+# 所以每座都帶出指揮官、座標、相鄰城堡的城主。一座城堡一個元素，castle_join 截斷時才不會切在中間
+def castle_candidates(castles, matches):
+    lines = []
+    for index in matches:
+        castle = castles[index]
+        lines.append(f"{castle_brief(castle)}\n"
+                     f"　指揮官 {castle['commanders']}｜座標 ({castle['block_x']}, {castle['block_y']})｜相鄰：{castle_neighbours(castles, castle)}")
+    return lines
+
 def castle_event_brief(event):
     old, new = event['from'], event['to']
     return (f"{castle_time(event['captured'])} **#{event['index']}** "
@@ -138,8 +156,8 @@ async def castle_watch(ctx: discord.ApplicationContext, target: str, note: str):
         await castle_reply(ctx, f"找不到符合「{target}」的城堡，請輸入編號(0-99)或目前城主的帳號")
         return
     if len(matches) > 1:
-        lines = [f"「{target}」符合 {len(matches)} 座城堡，請改用編號訂閱："]
-        lines += [castle_brief(castles[index]) for index in matches]
+        lines = [f"「{target}」符合 {len(matches)} 座城堡，請改用編號訂閱（遊戲內看不到編號，可以對照相鄰城堡的城主）："]
+        lines += castle_candidates(castles, matches)
         await castle_reply(ctx, castle_join(lines))
         return
 
@@ -200,20 +218,16 @@ async def castle_info(ctx: discord.ApplicationContext, target: str):
         await castle_reply(ctx, f"找不到符合「{target}」的城堡")
         return
     if len(matches) > 1:
-        lines = [f"「{target}」符合 {len(matches)} 座城堡："]
-        lines += [castle_brief(castles[index]) for index in matches]
+        lines = [f"「{target}」符合 {len(matches)} 座城堡（遊戲內看不到編號，可以對照相鄰城堡的城主）："]
+        lines += castle_candidates(castles, matches)
         await castle_reply(ctx, castle_join(lines))
         return
 
     castle = castles[matches[0]]
-    neighbours = []
-    for index in castle['adjacent']:
-        neighbour = castles.get(index)
-        neighbours.append(f"#{index} {neighbour['faction']}" if neighbour else f"#{index}")
     lines = [
         castle_brief(castle),
         f"強度 {castle['relative_strength'] * 100:.0f}%｜指揮官 {castle['commanders']}｜輿圖座標 ({castle['block_x']}, {castle['block_y']})",
-        f"相鄰城堡：{'、'.join(neighbours) if neighbours else '無'}",
+        f"相鄰城堡：{castle_neighbours(castles, castle)}",
     ]
     await castle_reply(ctx, castle_join(lines))
 

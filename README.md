@@ -15,4 +15,7 @@ Test for slash command
 | `/castle info target` | 單一城堡目前狀態 |
 | `/castle history [index]` | bot 紀錄到的易主（開始輪巡之後才有） |
 
+官方 API 沒有城堡名稱，遊戲內也看不到城堡編號。`target` 符合多座城堡（例如同一個城主有好幾座）時，
+bot 會列出每座的指揮官數、座標與相鄰城堡的城主，對照遊戲地圖上相連的城堡來找出編號。
+
 訂閱與易主紀錄存在 redis，啟動容器時要多帶 `REDIS_AUTH`（`REDIS_HOST` 預設 `172.17.0.1`，即 EC2 宿主機）。
